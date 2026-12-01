@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 PROJECT_DIR="${HOME}/workspace/software-scanning/cve-bin-tool-sodiacs"
-VENV="${PROJECT_DIR}/.venv"
+VENV="$HOME/workspace/software-scanning/venvs/cve-bin-tool"
 SHIM_DIR="${PROJECT_DIR}/cve_bin_tool_mssql_shim"
 REPO_URL="https://github.com/jni2000/cve_bin_tool_mssql_shim.git"
 SYSTEM_LINK="/usr/local/bin/cve-bin-tool-mssql"
