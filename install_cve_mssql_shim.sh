@@ -2,18 +2,37 @@
 set -Eeuo pipefail
 
 PROJECT_DIR="${HOME}/workspace/software-scanning/cve-bin-tool-sodiacs"
-VENV="$HOME/workspace/software-scanning/venvs/cve-bin-tool"
+VENV="${HOME}/workspace/software-scanning/venvs/cve-bin-tool"
 SHIM_DIR="${PROJECT_DIR}/cve_bin_tool_mssql_shim"
 REPO_URL="https://github.com/jni2000/cve_bin_tool_mssql_shim.git"
 SYSTEM_LINK="/usr/local/bin/cve-bin-tool-mssql"
 CHECK_DB=0
 
-[[ "${1:-}" == "--check-db" ]] && CHECK_DB=1
+SERVER_IP=""
+SERVER_PORT=1433
+SQL_USERNAME=""
+TRUST_CERT=no
+while (( $# )); do
+    case "$1" in
+        --check-db) CHECK_DB=1; shift ;;
+        --server-ip|--port|--username|--trust-server-certificate)
+            [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || { echo "Missing option value" >&2; exit 1; }
+            case "$1" in
+                --server-ip) SERVER_IP="$2" ;;
+                --port) SERVER_PORT="$2" ;;
+                --username) SQL_USERNAME="$2" ;;
+                --trust-server-certificate) TRUST_CERT="$2" ;;
+            esac
+            shift 2 ;;
+        *) echo "Unknown option" >&2; exit 1 ;;
+    esac
+done
 export DEBIAN_FRONTEND=noninteractive
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
+(( EUID != 0 )) || die "Run as the scanner user, not root."
 [[ -r /etc/os-release ]] || die "/etc/os-release not found."
 . /etc/os-release
 [[ "${ID:-}" == "ubuntu" ]] || die "Ubuntu is required (detected ${ID:-unknown})."
@@ -158,33 +177,84 @@ printf '%s -> %s\n' "$SYSTEM_LINK" "$(readlink "$SYSTEM_LINK")"
 
 odbcinst -q -d
 
-if (( CHECK_DB )); then
-    [[ -n "${CVE_MSSQL_CONNECTION_STRING:-}" ]] ||
-        die "--check-db requires CVE_MSSQL_CONNECTION_STRING to be exported."
-
-    log "Testing SQL Server connectivity to cvedb and version_map"
-    "$VENV/bin/python" - <<'PY'
+if [[ -z "$SERVER_IP" && "$CHECK_DB" == 1 && -n "${CVE_MSSQL_CONNECTION_STRING:-}" ]]; then
+    log "Testing existing environment-variable connection"
+else
+    log "Configuring protected SQL Server credentials"
+    [[ -n "$SERVER_IP" ]] || read -r -p "SQL Server IPv4 address: " SERVER_IP </dev/tty
+    [[ -n "$SQL_USERNAME" ]] || read -r -p "SQL Server username: " SQL_USERNAME </dev/tty
+    "$VENV/bin/python" - "$SERVER_IP" "$SERVER_PORT" "$SQL_USERNAME" "$TRUST_CERT" <<'PY'
+import getpass
+import ipaddress
 import os
-import pyodbc
+import stat
+import sys
+import tempfile
+import warnings
+from pathlib import Path
+from cve_mssql_compat.credentials import file_connection_string
 
-base = os.environ["CVE_MSSQL_CONNECTION_STRING"]
-
-def with_database(connection_string, database):
-    parts = [
-        p for p in connection_string.split(";")
-        if p.strip()
-        and p.split("=", 1)[0].strip().lower()
-        not in {"database", "initial catalog"}
-    ]
-    return ";".join(parts) + f";DATABASE={database};"
-
-for database in ("cvedb", "version_map"):
-    with pyodbc.connect(with_database(base, database), timeout=10) as connection:
-        cursor = connection.cursor()
-        cursor.execute("SELECT DB_NAME()")
-        print(f"{database}: connected as {cursor.fetchone()[0]}")
+ip, port, username, trust = sys.argv[1:]
+try:
+    ip = str(ipaddress.IPv4Address(ip))
+    if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError()
+    if not username.strip() or any(c in username for c in '\r\n\x00') or trust not in ('yes', 'no'):
+        raise ValueError()
+except ValueError:
+    sys.exit('Invalid IP, port, username or certificate setting')
+warnings.simplefilter('error', getpass.GetPassWarning)
+try:
+    password = getpass.getpass('SQL Server password: ')
+    if password != getpass.getpass('Confirm SQL Server password: '):
+        sys.exit('Passwords do not match')
+except (getpass.GetPassWarning, OSError, EOFError):
+    sys.exit('A secure interactive terminal is required')
+if not password or any(c in password for c in '\r\n\x00') or len(password.encode()) > 65536:
+    sys.exit('Invalid password')
+os.umask(0o077)
+directory = Path.home() / '.config' / 'cve-bin-tool'
+directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+info = directory.lstat()
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+    sys.exit('Unsafe configuration directory')
+directory.chmod(0o700)
+config = f'[sqlserver]\nserver = {ip},{int(port)}\nusername = {username}\ndriver = ODBC Driver 18 for SQL Server\nencrypt = yes\ntrust_server_certificate = {trust}\npassword_file = mssql.password\n'
+for name in ('mssql.conf', 'mssql.password'):
+    path = directory / name
+    if path.exists() or path.is_symlink():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            sys.exit('Unsafe existing credential file')
+for name, content in (('mssql.password', password), ('mssql.conf', config)):
+    fd, temporary = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(content)
+        os.replace(temporary, directory / name)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+file_connection_string('cvedb')
+print('Protected credential files configured (0700 directory, 0600 files).')
 PY
+    unset CVE_MSSQL_CONNECTION_STRING
 fi
-
+log "Testing SQL Server connectivity to cvedb and version_map"
+"$VENV/bin/python" - <<'PY'
+from cve_mssql_compat import dbapi
+for logical, expected in (("cve.db", "cvedb"), ("version_map.db", "version_map")):
+    try:
+        connection = dbapi.connect(logical, timeout=10)
+        try:
+            actual = connection.execute("SELECT DB_NAME()").fetchone()[0]
+            if actual != expected:
+                raise RuntimeError("Unexpected database")
+            print(f"{expected}: connected")
+        finally:
+            connection.close()
+    except Exception:
+        raise SystemExit(f"Connection verification failed for {expected}; check credentials, routing, network and TLS.") from None
+PY
 log "Installation complete"
 
