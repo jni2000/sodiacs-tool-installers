@@ -256,5 +256,33 @@ for logical, expected in (("cve.db", "cvedb"), ("version_map.db", "version_map")
     except Exception:
         raise SystemExit(f"Connection verification failed for {expected}; check credentials, routing, network and TLS.") from None
 PY
+# Preserve the scanner user's credential UID for sudo-based scans.
+log "Configuring credential UID for Bash and sudo"
+credential_user="$(id -un)"
+[[ "$credential_user" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || die "Unsupported sudoers username."
+export CVE_MSSQL_CREDENTIAL_UID="$(id -u "${SUDO_USER:-$(id -un)}")"
+credential_export='export CVE_MSSQL_CREDENTIAL_UID="$(id -u "${SUDO_USER:-$(id -un)}")"'
+# Stage and validate the dedicated rule as root before replacing it.
+sudo /bin/sh -c '
+    set -eu
+    umask 077
+    target=/etc/sudoers.d/emba-mssql
+    tmp=$(mktemp /etc/sudoers.d/.emba-mssql.XXXXXX)
+    trap '\''rm -f "$tmp"'\'' EXIT
+    printf '\''Defaults: %s env_keep += "CVE_MSSQL_CREDENTIAL_UID"\n'\'' "$1" > "$tmp"
+    chown root:root "$tmp"
+    chmod 0440 "$tmp"
+    visudo -c -f "$tmp"
+    visudo -c
+    mv -fT "$tmp" "$target"
+    visudo -c
+' sh "$credential_user"
+if ! grep -Fxq "$credential_export" "$HOME/.bashrc" 2>/dev/null; then
+    printf '\n%s\n' "$credential_export" >> "$HOME/.bashrc"
+fi
+[[ "$(sudo /usr/bin/printenv CVE_MSSQL_CREDENTIAL_UID)" == "$CVE_MSSQL_CREDENTIAL_UID" ]] ||
+    die "sudo did not preserve CVE_MSSQL_CREDENTIAL_UID."
+log "Credential UID configured; run source ~/.bashrc in your current shell."
+
 log "Installation complete"
 

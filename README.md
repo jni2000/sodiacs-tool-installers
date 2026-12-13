@@ -1,7 +1,7 @@
 # sodiacs-tool-installers
 cve-bin-tool and emba etc. SODIACS scanning tool installation scripts.
 
-# cve-bin-tool MSSQL shim online installer — v5
+# cve-bin-tool MSSQL shim online installer — v6
 
 Target project:
 
@@ -42,4 +42,6 @@ Requires shim v0.3.7 or compatible credential support in the Git checkout. Passw
 TLS certificate verification is enabled by default. For an existing self-signed SQL Server setup, explicitly add `--trust-server-certificate yes` (disables certificate verification).
 
 Legacy `--check-db` with an exported `CVE_MSSQL_CONNECTION_STRING` and no server IP uses that override instead of writing files. Otherwise file mode is used. Remove any old export from shell startup files and run `unset CVE_MSSQL_CONNECTION_STRING` in the calling shell; a child installer cannot unset its parent's environment.
+
+After successful database verification, v6 adds the credential UID export to the installing user's .bashrc (without duplicating the exact line), and installs a root-owned 0440 /etc/sudoers.d/emba-mssql rule scoped to that user. The dedicated file is replaced if present. Run source ~/.bashrc in the calling shell. The UID is not a secret or a trusted authorization identity; the shim must independently validate credential access.
 
