@@ -1,7 +1,7 @@
 #!/bin/bash
 
 IMAGE_NAME="jni2000/emba"
-IMAGE_LABEL="1.5.2jni-staging-latest"
+IMAGE_LABEL="2.0.2-sodiacs-staging2-latest"
 echo "==> Start SODIACS emba installation for extended vulnerability scan...."
 cd ~/workspace/software-scanning
 sudo rm -fr emba-temp
@@ -40,7 +40,7 @@ echo "Renamed '$DIR' → '$NEW_DIR'"
 echo "==> Install the latest emba release."
 sudo mv emba-temp emba
 cd emba
-git checkout staging
+git checkout staging-2
 chmod +x installer.sh
 sudo ./installer.sh -d
 
